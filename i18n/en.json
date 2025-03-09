@@ -9,5 +9,6 @@
 	"tabs-toggle-open": "Show contents",
 	"tabs-toggle-close": "Hide contents",
 	"tabs-dropdown-label": "Show dropdown",
-	"tabs-dropdown-bgcolor": "white"
+	"tabs-dropdown-bgcolor": "white",
+	"tabs-error-nested-tags": "nested tags not allowed: use the #tag parser function instead"
 }
