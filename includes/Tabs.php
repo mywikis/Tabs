@@ -23,7 +23,15 @@
  * @file
  */
 
-// Recommended tab width when reading this file: 4. (mainly for multi-line spanning concatenated strings)
+/**
+ * @credits gbeine https://github.com/gbeine/mediawiki-extensions-Tabs/commit/2311b879cd8
+ * Fix "Deprecate use of dynamic properties attached to Parser", per https://gerrit.wikimedia.org/r/1004257
+ */
+
+/**
+ * @credits thomas-topway-it https://gerrit.wikimedia.org/r/981193
+ * Refactor to use extension data
+ */
 
 class Tabs {
 	/**
@@ -32,20 +40,29 @@ class Tabs {
 	 * @return bool true
 	 */
 	public static function init( &$parser ) {
-		$parser->tabsData = [
+		$parser->setHook( 'tab', [ new self(), 'renderTab' ] );
+		$parser->setHook( 'tabs', [ new self(), 'renderTabs' ] );
+		$parser->setFunctionHook( 'tab', [ new self(), 'renderPf' ] );
+		return true;
+	}
+
+	/**
+	 * @fixme
+	 * toStyle, tabsCount and tabCount are absolute
+	 * nested, tabNames and labels are relative to a given tabs element
+	 * (separate in 2 different objects and remove CLEARING/RESETTING below)
+	 * @return array
+	 */
+	public static function initData() {
+		return [
 			'tabsCount' => 0, // Counts the index of the <tabs> tag on the page. Increments by 1 before parsing the tag.
 			'tabCount' => 0, // Same, but for <tab> instead.
-			'addedStatics' => false, // checks if static styles have been added, so that it isn't done multiple times.
 			'toStyle' => 0, // Counts the maximum amount of <tab> tags used within a single <tabs> tag. Used to determine the amount of lines to be added to the dynamic stylesheet.
 			'nested' => false, // Keeps track of whether the <tab> is nested within a <tabs> or not.
 			'tabNames' => [], // Contains a list of the previously used tab names in that scope.
 			'labels' => [], // Lists the labels that need to be made within <tabs>. Example: array(1 => 'Tab 1', 2 => 'some tab label');
 			//'dropdown' => false, // Used in combination with 'nested'; keeps track of whether the <tab> is nested inside a dropdown.
 		];
-		$parser->setHook( 'tab', [ new self(), 'renderTab' ] );
-		$parser->setHook( 'tabs', [ new self(), 'renderTabs' ] );
-		$parser->setFunctionHook( 'tab', [ new self(), 'renderPf' ] );
-		return true;
 	}
 
 	/**
@@ -58,11 +75,22 @@ class Tabs {
 	 * @return string
 	 */
 	public function renderTab( $input, array $attr, $parser, $frame ) {
-		$form = $parser->tabsData['tabCount'] === 0 ? $this->insertCSSJS( $parser ) : ''; // init styles, set the return <form> tag as $form.
-		++$parser->tabsData['tabCount'];
-		$names = &$parser->tabsData['tabNames'];
+		// @see https://phabricator.wikimedia.org/T3310
+		if ( preg_match( '/<tabs?[^>]*>/i', (string)$input ) ) {
+			$input = '<span style="color:red">' . wfMessage( 'tabs-error-nested-tags' )->text()
+				. '</span>';
+		}
+
+		$tabsData = $parser->getOutput()->getExtensionData( 'tabsData' );
+		$form = ( $tabsData ? '' : $this->getForm() );
+		if ( !$tabsData ) {
+			$tabsData = self::initData();
+		}
+
+		$names = &$tabsData['tabNames'];
 		$nestAttr = isset( $attr['nested'] ); // adding this attribute will restrict functionality, but allow nested tabs inside toggleboxes
-		$nested = $parser->tabsData['nested'];
+		$nested = $tabsData['nested'];
+
 		if ( isset( $attr['name'] ) ) {
 			$attr['name'] = trim( htmlspecialchars( $attr['name'] ) ); // making the name attr safe to use
 		}
@@ -96,8 +124,10 @@ class Tabs {
 				$name = trim( isset( $attr['name'] ) && $attr['name'] ? $attr['name'] : wfMessage( 'tabs-tab-label', $index ) );
 			}
 		}
+
 		if ( !$nested && !$nestAttr ) { // This runs when the tab is not nested inside a <tabs> tag.
-			$container = $this->renderBox( $input, $attr, $parser );
+			$container = $this->renderBox( $input, $attr, ++$tabsData['tabCount'] );
+
 		} else { // this runs when the tab is nested inside a <tabs> tag.
 			if ( $index !== 0 && array_search( $name, $names ) === false ) {// append name if it's not already in the list.
 				$names[] = $name;
@@ -118,15 +148,25 @@ class Tabs {
 			];
 			if ( $index !== 0 ) {
 				// Store the index and the name so this can be used within the <tabs> hook to create labels
-				$parser->tabsData['labels'][intval( $index )] = $name;
+				$tabsData['labels'][intval( $index )] = $name;
 			}
 		}
+
 		if ( $input === null ) {
+			$parser->getOutput()->setExtensionData( 'tabsData', $tabsData );
 			return ''; // return empty string if the tag is self-closing. This can be used to pre-define tabs for referring to via the index later.
 		}
-		$parser->tabsData['nested'] = false; // temporary
+
+		$tabsData['nested'] = false; // temporary
+		$parser->getOutput()->setExtensionData( 'tabsData', $tabsData );
 		$newstr = $parser->recursiveTagParse( $input, $frame );
-		$parser->tabsData['nested'] = $nested; // revert
+
+		// updated data
+		$tabsData = $parser->getOutput()->getExtensionData( 'tabsData' );
+		$tabsData['nested'] = $nested; // revert
+
+		$parser->getOutput()->setExtensionData( 'tabsData', $tabsData );
+
 		return $form . $container[0] . '<' . $container[2] . $container[3] . ">$newstr</" . $container[2] . '>' . $container[1];
 	}
 
@@ -137,17 +177,19 @@ class Tabs {
 	 *
 	 * @param string $input
 	 * @param array &$attr pass by reference so it can be modified from within.
-	 * @param Parser $parser
+	 * @param int $tabCount
 	 * @return array The properties that should be applied to the return value for the calling renderTab function.
 	 */
-	public function renderBox( $input, array &$attr, $parser ) {
+	public function renderBox( $input, array &$attr, $tabCount ) {
 		$nameAttrs = [
 			'name' => isset( $attr['name'] ),
 			'openname' => isset( $attr['openname'] ),
 			'closename' => isset( $attr['closename'] ),
 		];
+
 		$checked = isset( $attr['collapsed'] ) ? '' : ' checked="checked"';
-		$id = 'Tabs_' . $parser->tabsData['tabCount'];
+		$id = 'Tabs_' . $tabCount;
+
 		$dropdown = isset( $attr['dropdown'] );
 		if ( $dropdown ) {
 			// default width. Will be overridden by styles added by the user, if set.
@@ -227,11 +269,15 @@ class Tabs {
 		if ( !isset( $input ) ) {
 			return ''; // Exit if the tag is self-closing. <tabs> is a container element, so should always have something in it.
 		}
-		$form = $parser->tabsData['tabCount'] === 0 ? $this->insertCSSJS( $parser ) : ''; // init styles, set the return <form> tag as $form.
-		if ( $parser->tabsData['tabsCount'] === 0 ) {
-			$this->insertCSSJS( $parser ); // init styles
+
+		$tabsData = $parser->getOutput()->getExtensionData( 'tabsData' );
+		$form = ( $tabsData ? '' : $this->getForm() );
+		if ( !$tabsData ) {
+			$tabsData = self::initData();
 		}
-		$count = ++$parser->tabsData['tabsCount'];
+
+		$count = ++$tabsData['tabsCount'];
+
 		$class = 'tabs tabs-tabbox';
 		if ( isset( $attr['plain'] ) ) {
 			$class .= ' tabs-plain';
@@ -243,16 +289,27 @@ class Tabs {
 			$containerStyle = htmlspecialchars( Sanitizer::checkCss( $attr['container'] ) );
 		}
 
+		// @see initData docstring
+		// instead than CLEARING/RESETTING store
+		// an array of tabsData in extensionData, one per level
+
 		// CLEARING:
-		$tabnames = $parser->tabsData['tabNames']; // Copy this array's value, to reset it to this value after parsing the inner <tab>s.
-		$parser->tabsData['tabNames'] = []; // temporarily clear this array, so that only the <tab>s within this <tabs> tag are tracked.
-		$parser->tabsData['labels'] = []; // Reset after previous usage
-		$parser->tabsData['nested'] = true;
+		$tabnames = $tabsData['tabNames']; // Copy this array's value, to reset it to this value after parsing the inner <tab>s.
+		$tabsData['tabNames'] = []; // temporarily clear this array, so that only the <tab>s within this <tabs> tag are tracked.
+		$tabsData['labels'] = []; // Reset after previous usage
+		$tabsData['nested'] = true;
+
+		$parser->getOutput()->setExtensionData( 'tabsData', $tabsData );
+
 		// PARSING
 		$newstr = $parser->recursiveTagParse( $input, $frame );
+
+		// updated data
+		$tabsData = $parser->getOutput()->getExtensionData( 'tabsData' );
+
 		// AND RESETTING (to their original values):
-		$parser->tabsData['tabNames'] = $tabnames; // reset to the value it had before parsing the nested <tab>s. All nested <tab>s are "forgotten".
-		$parser->tabsData['nested'] = false; // reset
+		$tabsData['tabNames'] = $tabnames; // reset to the value it had before parsing the nested <tab>s. All nested <tab>s are "forgotten".
+		$tabsData['nested'] = false; // reset
 
 		/**
 		 * The default value for $labels creates a separate input for the default tab, which has no label attached to it.
@@ -261,7 +318,7 @@ class Tabs {
 		 */
 		$labels = "<input type=\"radio\" form=\"tabs-inputform\" id=\"tabs-input-$count-0\" name=\"tabs-$count\" class=\"tabs-input tabs-input-0\" checked/>";
 		$indices = []; // this is to most accurately count the amount of <tab>s in this <tabs> tag.
-		foreach ( $parser->tabsData['labels'] as $i => $n ) {
+		foreach ( $tabsData['labels'] as $i => $n ) {
 			$indices[] = $i;
 			$labels .= $this->makeLabel( $i, $n, $count );
 		}
@@ -270,11 +327,12 @@ class Tabs {
 			$labels .= $this->makeLabel( 1, 'Tab 1', $count );
 		}
 
-		$toStyle = &$parser->tabsData['toStyle'];
+		$toStyle = &$tabsData['toStyle'];
 		if ( $toStyle < count( $indices ) ) { // only redefine the styles to be added to the head if we actually need to generate extra styles.
 			$toStyle = count( $indices );
-			$this->insertCSSJS( $parser ); // reload dynamic CSS with new amount
 		}
+
+		$parser->getOutput()->setExtensionData( 'tabsData', $tabsData );
 
 		return "$form<div$attrStr>$labels<div class=\"tabs-container\" style=\"$containerStyle\">$newstr</div></div>";
 	}
@@ -368,7 +426,8 @@ class Tabs {
 		foreach ( $safeAttrs as $i ) {
 			if ( isset( $attr[$i] ) ) {
 				$safe[$i] = trim( $attr[$i] );
-				if ( $i == 'style' ) { // escape the urls, to prevent users from loading images from disallowed sites.
+				if ( $i == 'style' ) {
+					// escape the urls, to prevent users from loading images from disallowed sites.
 					$safe[$i] = Sanitizer::checkCss( $safe[$i] );
 				}
 				$attrStr .= " $i=\"" . htmlspecialchars( $safe[$i] ) . '"';
@@ -380,27 +439,10 @@ class Tabs {
 	}
 
 	/**
-	 * Insert the static and dynamic CSS and JS into the page
-	 * @param Parser &$parser
-	 * @return string Returns the form the input elements are assigned to via their form="" attribute for semantic purposes.
-	 */
-	public function insertCSSJS( &$parser ) {
-		$parserOut = $parser->getOutput();
-		$parserOut->addHeadItem( $this->createDynamicCss( $parser ), 'TabsStyles' );
-		if ( !$parser->tabsData['addedStatics'] ) {
-			$parser->tabsData['addedStatics'] = true;
-			$parserOut->addModules( [ 'ext.tabs' ] );
-			// this form is here to use for the form="" attribute in the inputs, for semantically correct usage of the <input> tag outside a <form> tag.
-			return '<form id="tabs-inputform" class="tabs tabs-inputform" action="#"></form>';
-		}
-		return '';
-	}
-
-	/**
-	 * @param Parser &$parser
+	 * @param int $toStyle
 	 * @return bool
 	 */
-	public function createDynamicCss( &$parser ) {
+	public static function createDynamicCss( $toStyle ) {
 		// XXX: Sanitize this better?
 		$bgcolor = wfMessage( 'tabs-dropdown-bgcolor' )->text();
 		if ( preg_match( '|[^a-z\d\s\(\)/\.,%\-#]|i', $bgcolor ) !== false ) {
@@ -411,7 +453,7 @@ class Tabs {
 		$class = [ '', '.tabs-inline', '.tabs-block' ];
 		$style = [ 'inline-block', 'inline', 'block' ];
 		foreach ( $class as $n => $c ) {
-			for ( $i = 1;$i <= $parser->tabsData['toStyle'];$i++ ) {
+			for ( $i = 1; $i <= $toStyle; $i++ ) {
 				$css .= ".tabs-input-$i:checked ~ .tabs-container $c.tabs-content-$i,\n";
 			}
 			$css .= ".tabs-input-0:checked ~ .tabs-container $c.tabs-content-1 {display:" . $style[$n] . ";}\n";
@@ -427,4 +469,26 @@ class Tabs {
 				'}';
 		return "<style type=\"text/css\" id=\"tabs-dynamic-styles\">/*<![CDATA[*/\n/* Dynamically generated tabs styles */\n$css\n/*]]>*/</style>";
 	}
+
+	/**
+	 * @return string Returns the form the input elements are assigned to via their form="" attribute for semantic purposes.
+	 */
+	public function getForm() {
+		// this form is here to use for the form="" attribute in the inputs, for semantically correct usage of the <input> tag outside a <form> tag.
+		return '<form id="tabs-inputform" class="tabs tabs-inputform" action="#"></form>';
+	}
+
+	/**
+	 * @param OutputPage $outputPage
+	 * @param ParserOutput $parserOutput
+	 * @return void
+	 */
+	public static function onOutputPageParserOutput( OutputPage $outputPage, ParserOutput $parserOutput ) {
+		$tabsData = $parserOutput->getExtensionData( 'tabsData' );
+		if ( $tabsData ) {
+			$outputPage->addHeadItem( 'TabsStyles', self::createDynamicCss( $tabsData['toStyle'] ) );
+			$outputPage->addModules( [ 'ext.tabs' ] );
+		}
+	}
+
 }

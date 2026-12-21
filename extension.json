@@ -38,7 +38,8 @@
 		"remoteExtPath": "Tabs/resources"
 	},
 	"Hooks": {
-		"ParserFirstCallInit": "Tabs::init"
+		"ParserFirstCallInit": "Tabs::init",
+		"OutputPageParserOutput": "Tabs::onOutputPageParserOutput"
 	},
 	"manifest_version": 2
 }
